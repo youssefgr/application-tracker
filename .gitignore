@@ -1,0 +1,20 @@
+# Dépendances
+node_modules/
+.pnpm-store/
+
+# Environnement & Secrets (CRITIQUE)
+.env
+.env.local
+.env.*.local
+
+# Builds
+dist/
+.next/
+out/
+coverage/
+
+# Système & IDE
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json

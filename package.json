@@ -1,0 +1,8 @@
+{
+  "name": "application-tracker",
+  "private": true,
+  "scripts": {
+    "dev:web": "pnpm --filter web dev",
+    "dev:api": "pnpm --filter api start:dev"
+  }
+}

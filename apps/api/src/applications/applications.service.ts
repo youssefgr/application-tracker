@@ -1,10 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
 import type {
   CreateApplicationDto,
-  ListApplicationsQuery,
   UpdateApplicationDto,
-} from './applications.schema';
+} from '@tracker/shared';
+import { PrismaService } from '../prisma/prisma.service';
+import type { ListApplicationsQuery } from './applications.schema';
 
 const DEMO_USER_EMAIL = 'demo@tracker.local';
 

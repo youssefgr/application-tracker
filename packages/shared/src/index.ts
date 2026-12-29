@@ -1,1 +1,1 @@
-export * from "./application.schema";
+export * from "./application.schema.js";

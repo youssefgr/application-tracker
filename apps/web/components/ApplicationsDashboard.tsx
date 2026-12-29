@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ApplicationStatusSchema,
@@ -9,21 +9,14 @@ import {
   type ApplicationStatus,
   type ApplicationType,
 } from "@tracker/shared";
-
-export type ApplicationItem = {
-  id: string;
-  company: string;
-  roleTitle: string;
-  type: ApplicationType;
-  status: ApplicationStatus;
-  appliedAt: string;
-  url?: string;
-  salary?: number;
-};
-
-type Props = {
-  initialApplications: ApplicationItem[];
-};
+import {
+  ApiError,
+  createApplication,
+  deleteApplication,
+  fetchApplications,
+  updateApplication,
+  type ApplicationItem,
+} from "@/lib/applications-api";
 
 const STATUS_LIST: ApplicationStatus[] = [
   "TO_APPLY",
@@ -58,7 +51,13 @@ const EMPTY_FORM = {
   salary: "",
 };
 
-export function ApplicationsDashboard({ initialApplications }: Props) {
+function formatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString("fr-FR");
+}
+
+export function ApplicationsDashboard() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -78,11 +77,56 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
 
   // État local pour la saisie fluide + synchro dans l'URL
   const [search, setSearch] = useState(() => searchParams.get("q") ?? "");
-  const [applications, setApplications] =
-    useState<ApplicationItem[]>(initialApplications);
+  const [applications, setApplications] = useState<ApplicationItem[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
+
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    fetchApplications()
+      .then((data) => {
+        if (!cancelled) {
+          setApplications(data);
+          setLoadError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error
+              ? err.message
+              : "Impossible de charger les candidatures."
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadToken]);
+
+  function handleRetry() {
+    setIsLoading(true);
+    setLoadError(null);
+    setReloadToken((n) => n + 1);
+  }
 
   function updateUrlParam(key: "q" | "status" | "type", value: string) {
     const params = new URLSearchParams(searchParams.toString());
@@ -93,7 +137,6 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
       params.set(key, cleaned);
     }
     const query = params.toString();
-    // replace évite de remplir l'historique du navigateur à chaque lettre tapée
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }
 
@@ -102,19 +145,52 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
     router.replace(pathname, { scroll: false });
   }
 
-  function handleStatusChange(id: string, nextValue: string) {
+  async function handleStatusChange(id: string, nextValue: string) {
     const parsed = ApplicationStatusSchema.safeParse(nextValue);
     if (!parsed.success) return;
 
-    setApplications((prev) =>
-      prev.map((app) =>
-        app.id === id ? { ...app, status: parsed.data } : app
-      )
-    );
+    setUpdatingId(id);
+    setActionError(null);
+
+    try {
+      const updated = await updateApplication(id, { status: parsed.data });
+      setApplications((prev) =>
+        prev.map((app) => (app.id === id ? updated : app))
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : "Impossible de mettre à jour le statut."
+      );
+    } finally {
+      setUpdatingId(null);
+    }
   }
 
-  function handleSubmit(e: FormEvent<HTMLFormElement>) {
+  async function handleDelete(app: ApplicationItem) {
+    if (!window.confirm(`Supprimer la candidature ${app.company} ?`)) return;
+
+    setDeletingId(app.id);
+    setActionError(null);
+
+    try {
+      await deleteApplication(app.id);
+      setApplications((prev) => prev.filter((item) => item.id !== app.id));
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : "Impossible de supprimer la candidature."
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (isSubmitting) return;
 
     const rawData = {
       company: form.company,
@@ -122,7 +198,7 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
       type: form.type,
       status: form.status,
       url: form.url.trim(),
-      salary: form.salary.trim() === "" ? undefined : Number(form.salary),
+      salary: form.salary.trim() === "" ? null : Number(form.salary),
     };
 
     const result = CreateApplicationSchema.safeParse(rawData);
@@ -136,24 +212,35 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
         }
       }
       setErrors(nextErrors);
+      setSubmitError(null);
       return;
     }
 
-    const newApp: ApplicationItem = {
-      id: crypto.randomUUID(),
-      company: result.data.company,
-      roleTitle: result.data.roleTitle,
-      type: result.data.type,
-      status: result.data.status,
-      appliedAt: new Date().toISOString().slice(0, 10),
-      url: result.data.url || undefined,
-      salary: result.data.salary,
-    };
-
-    setApplications((prev) => [newApp, ...prev]);
-    setForm(EMPTY_FORM);
+    setIsSubmitting(true);
     setErrors({});
-    setIsFormOpen(false);
+    setSubmitError(null);
+
+    try {
+      const created = await createApplication(result.data);
+      setApplications((prev) => [created, ...prev]);
+      setForm(EMPTY_FORM);
+      setIsFormOpen(false);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (Object.keys(err.fieldErrors).length > 0) {
+          setErrors(err.fieldErrors);
+        }
+        setSubmitError(err.message);
+      } else {
+        setSubmitError(
+          err instanceof Error
+            ? err.message
+            : "Impossible d'enregistrer la candidature."
+        );
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   // Filtrage combiné (recherche + type + statut)
@@ -202,6 +289,7 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
             onClick={() => {
               setIsFormOpen((open) => !open);
               setErrors({});
+              setSubmitError(null);
             }}
             className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-teal-800"
           >
@@ -216,6 +304,12 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
             className="mb-8 rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
           >
             <h2 className="mb-4 text-lg font-semibold">Nouvelle candidature</h2>
+
+            {submitError && (
+              <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700">
+                {submitError}
+              </div>
+            )}
 
             <div className="grid gap-4 md:grid-cols-2">
               <div>
@@ -333,20 +427,23 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
             <div className="mt-5 flex justify-end gap-3">
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={() => {
                   setForm(EMPTY_FORM);
                   setErrors({});
+                  setSubmitError(null);
                   setIsFormOpen(false);
                 }}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 Annuler
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                disabled={isSubmitting}
+                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                Enregistrer
+                {isSubmitting ? "Enregistrement..." : "Enregistrer"}
               </button>
             </div>
           </form>
@@ -382,6 +479,19 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
             </p>
           </div>
         </section>
+
+        {actionError && (
+          <div className="mb-4 flex items-center justify-between rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="ml-4 text-xs font-medium underline"
+            >
+              Fermer
+            </button>
+          </div>
+        )}
 
         <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="flex flex-col gap-3 border-b border-slate-200 px-6 py-4 md:flex-row md:items-center md:justify-between">
@@ -453,27 +563,54 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
                   <th className="px-6 py-3 font-medium">Statut</th>
                   <th className="px-6 py-3 font-medium">Date</th>
                   <th className="px-6 py-3 font-medium">Lien</th>
+                  <th className="px-6 py-3 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {filteredApplications.length === 0 ? (
+                {isLoading ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       className="px-6 py-10 text-center text-sm text-slate-500"
                     >
-                      Aucune candidature ne correspond à tes filtres.
+                      Chargement des candidatures…
+                    </td>
+                  </tr>
+                ) : loadError ? (
+                  <tr>
+                    <td colSpan={7} className="px-6 py-10 text-center text-sm">
+                      <p className="text-rose-600">{loadError}</p>
+                      <button
+                        type="button"
+                        onClick={handleRetry}
+                        className="mt-3 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Réessayer
+                      </button>
+                    </td>
+                  </tr>
+                ) : filteredApplications.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-6 py-10 text-center text-sm text-slate-500"
+                    >
+                      {applications.length === 0
+                        ? "Aucune candidature enregistrée pour le moment."
+                        : "Aucune candidature ne correspond à tes filtres."}
                     </td>
                   </tr>
                 ) : (
                   filteredApplications.map((app) => {
                     const badge = STATUS_BADGES[app.status];
+                    const isBusy =
+                      updatingId === app.id || deletingId === app.id;
                     return (
                       <tr key={app.id} className="hover:bg-slate-50">
                         <td className="px-6 py-4 font-medium">{app.company}</td>
                         <td className="px-6 py-4 text-slate-700">
                           <div>{app.roleTitle}</div>
-                          {app.salary && (
+                          {app.salary != null && (
                             <div className="text-xs text-slate-500">
                               {app.salary.toLocaleString("fr-FR")} / an
                             </div>
@@ -486,10 +623,11 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
                           <select
                             aria-label={`Statut de ${app.company}`}
                             value={app.status}
+                            disabled={isBusy}
                             onChange={(e) =>
                               handleStatusChange(app.id, e.target.value)
                             }
-                            className={`cursor-pointer rounded-full border-0 px-2.5 py-1 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-600 ${badge.className}`}
+                            className={`cursor-pointer rounded-full border-0 px-2.5 py-1 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-600 disabled:opacity-60 ${badge.className}`}
                           >
                             {STATUS_LIST.map((status) => (
                               <option
@@ -503,7 +641,7 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
                           </select>
                         </td>
                         <td className="px-6 py-4 text-slate-500">
-                          {app.appliedAt}
+                          {formatDate(app.appliedAt)}
                         </td>
                         <td className="px-6 py-4">
                           {app.url ? (
@@ -518,6 +656,18 @@ export function ApplicationsDashboard({ initialApplications }: Props) {
                           ) : (
                             <span className="text-slate-400">—</span>
                           )}
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDelete(app)}
+                            className="text-xs font-medium text-rose-600 hover:underline disabled:opacity-50"
+                          >
+                            {deletingId === app.id
+                              ? "Suppression..."
+                              : "Supprimer"}
+                          </button>
                         </td>
                       </tr>
                     );

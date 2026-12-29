@@ -10,16 +10,31 @@ export const ApplicationStatusSchema = z.enum([
   "REJECTED",
 ]);
 
-export const CreateApplicationSchema = z.object({
+const BaseApplicationSchema = z.object({
   company: z.string().trim().min(2, "Le nom doit contenir au moins 2 caractères"),
   roleTitle: z.string().trim().min(2, "L'intitulé du poste est requis"),
-  type: ApplicationTypeSchema.default("JOB"),
-  status: ApplicationStatusSchema.default("TO_APPLY"),
-  url: z.string().url("URL invalide").optional().or(z.literal("")),
-  salary: z.number().int().positive().optional(),
+  type: ApplicationTypeSchema,
+  status: ApplicationStatusSchema,
+  url: z
+    .string()
+    .trim()
+    .url("URL invalide")
+    .optional()
+    .nullable()
+    .or(z.literal("").transform(() => null)),
+  salary: z.number().int().positive().optional().nullable(),
+  appliedAt: z.coerce.date().optional(),
 });
 
-export const UpdateApplicationSchema = CreateApplicationSchema.partial();
+export const CreateApplicationSchema = BaseApplicationSchema.extend({
+  type: ApplicationTypeSchema.default("JOB"),
+  status: ApplicationStatusSchema.default("TO_APPLY"),
+});
+
+export const UpdateApplicationSchema = BaseApplicationSchema.partial().refine(
+  (data) => Object.keys(data).length > 0,
+  { message: "Fournissez au moins un champ à modifier." },
+);
 
 export type ApplicationType = z.infer<typeof ApplicationTypeSchema>;
 export type ApplicationStatus = z.infer<typeof ApplicationStatusSchema>;
